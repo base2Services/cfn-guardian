@@ -48,11 +48,20 @@ module CfnGuardian
         'guardian:resource:id' => alarm.resource_id,
         'guardian:resource:group' => alarm.group,
         'guardian:alarm:name' => alarm.name,
-        'guardian:alarm:metric' => alarm.metric_name,
+        'guardian:alarm:metric' => alarm_metric_tag(alarm),
         'guardian:alarm:severity' => alarm.alarm_action
-      }
+      }.compact
       tags = global_tags.merge(defaults)
       return alarm.tags.merge(tags)
+    end
+
+    # A metric math alarm has no single MetricName; tag it with the metrics its
+    # expression uses instead (tag values are limited to 256 characters).
+    def alarm_metric_tag(alarm)
+      return alarm.metric_name unless alarm.metric_name.nil?
+      return nil unless alarm.expression_metrics.is_a?(Hash)
+      names = alarm.expression_metrics.values.map {|m| m.is_a?(Hash) ? m['MetricName'] : nil }.compact.uniq
+      names.empty? ? nil : names.join(',')[0, 256]
     end
 
     def get_alarm_tags(alarm_arn)

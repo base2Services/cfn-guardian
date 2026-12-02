@@ -26,3 +26,4 @@
 12. [Alarm Tags](alarm_tags.md)
 13. [Anomaly Detection Alarms](anomaly_detection.md)
 14. [ECS Scheduled Tasks](ecs_scheduled_tasks.md)
+15. [Metric Math Alarms](metric_math.md)

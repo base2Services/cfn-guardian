@@ -36,7 +36,9 @@ module CfnGuardian
         :search_expression,
         :search_aggregation,
         :anomaly_detection,
-        :standard_deviation
+        :standard_deviation,
+        :metric_expression,
+        :expression_metrics
 
       def initialize(resource)
         @type = 'Alarm'
@@ -70,6 +72,8 @@ module CfnGuardian
         @search_aggregation = nil
         @anomaly_detection = false
         @standard_deviation = nil
+        @metric_expression = nil
+        @expression_metrics = nil
       end
 
       def metric_name=(metric_name)
@@ -84,6 +88,30 @@ module CfnGuardian
       # "can't combine Threshold and AnomalyDetection" validation.
       def mark_threshold_overridden!
         @threshold_overridden = true
+      end
+
+      def metric_math?
+        @metric_expression.is_a?(String) && !@metric_expression.strip.empty?
+      end
+
+      # The ExpressionMetrics of a metric math alarm with the alarm's own
+      # Namespace, Dimensions and Statistic filled in where a metric leaves them
+      # out. All metrics use the alarm's Period. A metric that sets Dimensions to
+      # an empty map gets none.
+      def resolved_expression_metrics
+        return [] unless @expression_metrics.is_a?(Hash)
+        @expression_metrics.map do |id, metric|
+          metric = {} unless metric.is_a?(Hash)
+          dimensions = metric.has_key?('Dimensions') ? metric['Dimensions'] : @dimensions
+          {
+            id: id.to_s,
+            namespace: metric['Namespace'] || @namespace,
+            metric_name: metric['MetricName'],
+            dimensions: dimensions || {},
+            stat: metric['ExtendedStatistic'] || metric['Statistic'] || @extended_statistic || @statistic,
+            unit: metric['Unit']
+          }
+        end
       end
     end
     

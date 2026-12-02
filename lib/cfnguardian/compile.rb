@@ -207,7 +207,9 @@ module CfnGuardian
             @errors << "CfnGuardian::AlarmPropertyError - alarm #{resource.name} for resource #{resource.resource_id} cannot set both SearchExpression and AnomalyDetection. They both rely on the mutually exclusive Metrics property."
           end
 
-          if resource.search_expression
+          if !resource.metric_expression.nil? || !resource.expression_metrics.nil?
+            validate_metric_math(resource)
+          elsif resource.search_expression
             if !resource.search_expression.is_a?(String) || resource.search_expression.strip.empty?
               @errors << "CfnGuardian::AlarmPropertyError - alarm #{resource.name} for resource #{resource.resource_id} has an invalid SearchExpression. Must be a non-empty string."
             end
@@ -261,6 +263,71 @@ module CfnGuardian
       end
     end
     
+    def validate_metric_math(resource)
+      prefix = "CfnGuardian::AlarmPropertyError - alarm #{resource.name} for resource #{resource.resource_id}"
+
+      if !resource.metric_expression.is_a?(String) || resource.metric_expression.strip.empty?
+        @errors << "#{prefix} has an invalid MetricExpression. Must be a non-empty string; ExpressionMetrics needs a MetricExpression to combine them."
+      end
+
+      if resource.search_expression
+        @errors << "#{prefix} cannot set both MetricExpression and SearchExpression. They both rely on the mutually exclusive Metrics property."
+      end
+
+      if resource.anomaly_detection == true
+        @errors << "#{prefix} cannot set both MetricExpression and AnomalyDetection. They both rely on the mutually exclusive Metrics property."
+      end
+
+      anomaly_only_operators = %w(GreaterThanUpperThreshold LessThanLowerOrGreaterThanUpperThreshold LessThanLowerThreshold)
+      if anomaly_only_operators.include?(resource.comparison_operator)
+        @errors << "#{prefix} has ComparisonOperator '#{resource.comparison_operator}' which is only valid for AnomalyDetection alarms."
+      end
+
+      metrics = resource.expression_metrics
+      if !metrics.is_a?(Hash) || metrics.empty?
+        @errors << "#{prefix} has a MetricExpression but no ExpressionMetrics. Define each metric the expression uses, keyed by its id (e.g. m1)."
+        return
+      end
+
+      expression_id = CfnGuardian::Stacks::Resources::METRIC_MATH_EXPRESSION_ID
+      metrics.each do |id, metric|
+        # CloudWatch metric data query ids must start with a lowercase letter.
+        unless id.to_s.match?(/\A[a-z][a-zA-Z0-9_]*\z/)
+          @errors << "#{prefix} has invalid ExpressionMetrics id '#{id}'. Must start with a lowercase letter and contain only letters, numbers and underscores."
+        end
+
+        if id.to_s == expression_id
+          @errors << "#{prefix} uses the reserved ExpressionMetrics id '#{expression_id}'."
+        end
+
+        unless metric.is_a?(Hash)
+          @errors << "#{prefix} has invalid ExpressionMetrics entry '#{id}'. Must be a map with at least MetricName."
+          next
+        end
+
+        unknown = metric.keys - %w(MetricName Namespace Dimensions Statistic ExtendedStatistic Unit)
+        if unknown.any?
+          @errors << "#{prefix} has ExpressionMetrics entry '#{id}' with unsupported properties #{unknown.join(', ')}. Allowed: MetricName, Namespace, Dimensions, Statistic, ExtendedStatistic, Unit (every metric uses the alarm's Period)."
+        end
+
+        if !metric['MetricName'].is_a?(String) || metric['MetricName'].strip.empty?
+          @errors << "#{prefix} has ExpressionMetrics entry '#{id}' without a MetricName."
+        end
+
+        if metric['Namespace'].nil? && resource.namespace.nil?
+          @errors << "#{prefix} has ExpressionMetrics entry '#{id}' without a Namespace, and the alarm has no default Namespace."
+        end
+
+        if metric.has_key?('Dimensions') && !metric['Dimensions'].is_a?(Hash)
+          @errors << "#{prefix} has ExpressionMetrics entry '#{id}' with invalid Dimensions. Must be a map of dimension name to value."
+        end
+
+        if resource.metric_expression.is_a?(String) && !resource.metric_expression.match?(/(?<![A-Za-z0-9_])#{Regexp.escape(id.to_s)}(?![A-Za-z0-9_])/)
+          @errors << "#{prefix} defines ExpressionMetrics entry '#{id}' that the MetricExpression never uses."
+        end
+      end
+    end
+
     def compile_templates(template_file)      
       main_stack = CfnGuardian::Stacks::Main.new()
       main_stack.build_template(@stacks,@checks,@topics,@maintenance_groups,@ssm_parameters)
