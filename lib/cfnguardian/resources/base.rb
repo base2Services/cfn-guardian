@@ -136,6 +136,28 @@ module CfnGuardian::Resource
             end
           end
         end
+
+        # String interpolation for the dimensions of metric math metrics. A new
+        # hash is built rather than editing in place so alarms sharing the same
+        # override hash (e.g. one per host) each get their own resource's values.
+        if alarm.expression_metrics.is_a?(Hash)
+          alarm.expression_metrics = alarm.expression_metrics.map do |id, metric|
+            next [id, metric] unless metric.is_a?(Hash) && metric['Dimensions'].is_a?(Hash)
+            dimensions = metric['Dimensions'].map do |k, v|
+              next [k, v] unless v.is_a?(String)
+              [k, v.gsub(/\${Resource::([A-Za-z0-9_]+)}/) do
+                resource_key = Regexp.last_match(1)
+                if @resource.has_key?(resource_key)
+                  logger.debug "interpolating expression metric #{id} dimension '#{k}' with value '#{@resource[resource_key]}' for alarm #{alarm.name}"
+                  @resource[resource_key]
+                else
+                  "${Resource::#{resource_key}}"
+                end
+              end]
+            end.to_h
+            [id, metric.merge('Dimensions' => dimensions)]
+          end.to_h
+        end
       end
 
       return @alarms.select{|a| a.enabled}

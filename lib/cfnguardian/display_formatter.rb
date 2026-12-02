@@ -15,25 +15,30 @@ module CfnGuardian
       @alarms.each do |alarm|
         alarm_name = CfnGuardian::CloudWatch.get_alarm_name(alarm)
         use_anomaly_detection = alarm.anomaly_detection == true
+        # A metric math alarm has no single MetricName/Dimensions/Statistic; its
+        # MetricExpression and per-metric rows are shown instead.
+        use_metric_math = alarm.metric_math?
 
         rows = [
           ['ResourceId', alarm.resource_id],
           ['ResourceHash', alarm.resource_hash],
           ['ResourceName', alarm.resource_name],
           ['Enabled', alarm.enabled],
-          ['MetricName', alarm.metric_name],
-          ['Dimensions', alarm.dimensions],
+          ['MetricName', use_metric_math ? nil : alarm.metric_name],
+          ['Dimensions', use_metric_math ? nil : alarm.dimensions],
+          ['MetricExpression', use_metric_math ? alarm.metric_expression : nil],
+          *(use_metric_math ? local_expression_metrics(alarm).map {|id, summary| ["Metric #{id}", summary]} : []),
           # An anomaly detection alarm uses ThresholdMetricId/StandardDeviation instead of a static Threshold.
           ['Threshold', use_anomaly_detection ? nil : alarm.threshold],
           ['Period', alarm.period],
           ['EvaluationPeriods', alarm.evaluation_periods],
           ['ComparisonOperator', alarm.comparison_operator],
-          ['Statistic', alarm.statistic],
+          ['Statistic', use_metric_math ? nil : alarm.statistic],
           ['ActionsEnabled', alarm.actions_enabled],
           ['DatapointsToAlarm', alarm.datapoints_to_alarm],
-          ['ExtendedStatistic', alarm.extended_statistic],
+          ['ExtendedStatistic', use_metric_math ? nil : alarm.extended_statistic],
           ['EvaluateLowSampleCountPercentile', alarm.evaluate_low_sample_count_percentile],
-          ['Unit', alarm.unit],
+          ['Unit', use_metric_math ? nil : alarm.unit],
           ['AlarmAction', alarm.alarm_action],
           ['OkActionDisabled', alarm.ok_action_disabled],
           ['TreatMissingData', alarm.treat_missing_data],
@@ -87,13 +92,30 @@ module CfnGuardian
         # below - the same way Threshold is already suppressed for anomaly alarms.
         local_statistic = use_anomaly_detection ? (alarm.extended_statistic || alarm.statistic) : alarm.statistic
 
+        # A metric math alarm (local or deployed) is compared on its expression and
+        # each of its metrics instead of a single MetricName/Dimensions/Statistic/Unit,
+        # which would otherwise be compared against just the deployed m1.
+        use_metric_math = alarm.metric_math?
+        compare_metric_math = use_metric_math || deployed_metric_math?(metric_alarm)
+        metric_math_rows = []
+        if compare_metric_math
+          local_metrics = use_metric_math ? local_expression_metrics(alarm) : {}
+          deployed_metrics = deployed_expression_metrics(metric_alarm)
+          metric_math_rows << ['MetricExpression', use_metric_math ? alarm.metric_expression : NOT_METRIC_MATH, deployed_metric_expression(metric_alarm) || NOT_METRIC_MATH]
+          (local_metrics.keys | deployed_metrics.keys).each do |id|
+            metric_math_rows << ["Metric #{id}", local_metrics.fetch(id, NOT_METRIC_MATH), deployed_metrics.fetch(id, NOT_METRIC_MATH)]
+          end
+          deployed_period = deployed_metric_math_period(metric_alarm) || deployed_period
+        end
+
         rows = [
           ['ResourceId', alarm.resource_id, alarm.resource_id],
           ['ResourceHash', alarm.resource_hash, alarm.resource_hash],
           ['ResourceName', alarm.resource_name, alarm.resource_name],
           ['Enabled', alarm.enabled, true],
-          ['MetricName', alarm.metric_name, deployed_metric_name],
-          ['Dimensions', alarm.dimensions, deployed_dimensions],
+          ['MetricName', compare_metric_math ? nil : alarm.metric_name, deployed_metric_name],
+          ['Dimensions', compare_metric_math ? nil : alarm.dimensions, deployed_dimensions],
+          *metric_math_rows,
           # A correctly deployed anomaly detection alarm has no static Threshold (it uses
           # ThresholdMetricId/Metrics instead), so comparing Threshold here would always show
           # as different. Compare AnomalyDetection/StandardDeviation below instead.
@@ -101,12 +123,12 @@ module CfnGuardian
           ['Period', alarm.period, deployed_period],
           ['EvaluationPeriods', alarm.evaluation_periods, metric_alarm.evaluation_periods],
           ['ComparisonOperator', alarm.comparison_operator, metric_alarm.comparison_operator],
-          ['Statistic', local_statistic, deployed_statistic],
+          ['Statistic', compare_metric_math ? nil : local_statistic, deployed_statistic],
           ['ActionsEnabled', alarm.actions_enabled, metric_alarm.actions_enabled],
           ['DatapointsToAlarm', alarm.datapoints_to_alarm, metric_alarm.datapoints_to_alarm],
-          ['ExtendedStatistic', use_anomaly_detection ? nil : alarm.extended_statistic, use_anomaly_detection ? nil : metric_alarm.extended_statistic],
+          ['ExtendedStatistic', (use_anomaly_detection || compare_metric_math) ? nil : alarm.extended_statistic, use_anomaly_detection ? nil : metric_alarm.extended_statistic],
           ['EvaluateLowSampleCountPercentile', alarm.evaluate_low_sample_count_percentile, metric_alarm.evaluate_low_sample_count_percentile],
-          ['Unit', alarm.unit, deployed_unit],
+          ['Unit', compare_metric_math ? nil : alarm.unit, deployed_unit],
           ['TreatMissingData', alarm.treat_missing_data, metric_alarm.treat_missing_data],
           ['AlarmAction', alarm.alarm_action, alarm.alarm_action],
           ['OkActionDisabled', alarm.ok_action_disabled]
@@ -188,6 +210,46 @@ module CfnGuardian
     end
     
     private
+
+    NOT_METRIC_MATH = '(not metric math)'.freeze
+    METRIC_MATH_EXPRESSION_ID = 'expression'.freeze
+
+    # One comparable line per metric: "<Namespace> <MetricName> <Stat> <dims>[ <Unit>]",
+    # built the same way for local config and deployed alarms.
+    def metric_summary(namespace, metric_name, stat, dimensions, unit)
+      dims = dimensions.map {|k, v| "#{k}=#{v}"}.sort.join(',')
+      [namespace, metric_name, stat, dims, unit].compact.reject {|v| v.to_s.empty?}.join(' ')
+    end
+
+    def local_expression_metrics(alarm)
+      alarm.resolved_expression_metrics.map {|m|
+        [m[:id], metric_summary(m[:namespace], m[:metric_name], m[:stat], m[:dimensions], m[:unit])]
+      }.to_h
+    end
+
+    # A deployed metric math alarm made by cfn-guardian has a Metrics entry with Id
+    # 'expression' (see stacks/resources.rb#metric_math_queries).
+    def deployed_metric_math?(metric_alarm)
+      !deployed_metric_expression(metric_alarm).nil?
+    end
+
+    def deployed_metric_expression(metric_alarm)
+      query = (metric_alarm.metrics || []).find {|m| m.id == METRIC_MATH_EXPRESSION_ID && !m.expression.nil?}
+      query.nil? ? nil : query.expression
+    end
+
+    def deployed_expression_metrics(metric_alarm)
+      (metric_alarm.metrics || []).select {|m| !m.metric_stat.nil?}.map {|m|
+        stat = m.metric_stat
+        dims = (stat.metric.dimensions || []).map {|d| [d.name, d.value]}.to_h
+        [m.id, metric_summary(stat.metric.namespace, stat.metric.metric_name, stat.stat, dims, stat.unit)]
+      }.to_h
+    end
+
+    def deployed_metric_math_period(metric_alarm)
+      query = (metric_alarm.metrics || []).find {|m| !m.metric_stat.nil?}
+      query.nil? ? nil : query.metric_stat.period
+    end
 
     # An anomaly detection alarm is identified on the deployed side by having a
     # ThresholdMetricId set (it references the ANOMALY_DETECTION_BAND expression in Metrics).

@@ -2,6 +2,11 @@
 
 Search expression alarms use CloudWatch [SEARCH()](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/search-expression-syntax.html) to dynamically match metrics instead of targeting a fixed set of dimensions. This is useful when the physical resource ID changes between deployments, such as Auto Scaling Groups that use replacement update policies in CloudFormation.
 
+> **Note:** CloudWatch rejects `SEARCH()` in alarms. Deploying one fails with
+> `SEARCH is not supported on Metric Alarms` and the guardian stack rolls back. To
+> alarm on a combination of metrics (e.g. an error rate), use
+> [Metric Math Alarms](metric_math.md), which name each metric explicitly.
+
 ## The Problem
 
 When a CloudFormation stack replaces an ASG on deployment, the physical ASG name changes (e.g. `my-app-AsgGroup-abc123` becomes `my-app-AsgGroup-xyz789`). Standard alarms use fixed dimensions that reference the exact ASG name, so they break after every deployment until Guardian is recompiled and redeployed with the new name.

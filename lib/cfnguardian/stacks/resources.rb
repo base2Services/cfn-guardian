@@ -35,6 +35,8 @@ module CfnGuardian
         actions.concat alarm.maintenance_groups.map {|mg| Ref(mg)} if alarm.maintenance_groups.any?
         use_search = alarm.search_expression.is_a?(String) && !alarm.search_expression.strip.empty?
         use_anomaly_detection = alarm.anomaly_detection == true
+        use_metric_math = alarm.metric_math?
+        metric_math = use_metric_math ? metric_math_queries(alarm) : nil
 
         @template.declare do
           CloudWatch_Alarm("#{alarm.resource_hash}#{alarm.group}#{alarm.name.gsub(/[^0-9a-zA-Z]/i, '')}#{alarm.type}"[0..255]) do
@@ -51,7 +53,9 @@ module CfnGuardian
             TreatMissingData alarm.treat_missing_data unless alarm.treat_missing_data.nil?
             DatapointsToAlarm alarm.datapoints_to_alarm unless alarm.datapoints_to_alarm.nil?
 
-            if use_search
+            if use_metric_math
+              Metrics metric_math
+            elsif use_search
               aggregation = alarm.search_aggregation || 'MAX'
               Metrics [
                 {
@@ -107,7 +111,36 @@ module CfnGuardian
           end
         end
       end
-      
+
+      # Metric data queries for a metric math alarm: one MetricStat per entry in
+      # ExpressionMetrics (ReturnData false) and the expression that combines them
+      # (ReturnData true). See BaseAlarm#resolved_expression_metrics for defaults.
+      def metric_math_queries(alarm)
+        queries = alarm.resolved_expression_metrics.map do |metric|
+          metric_stat = {
+            Metric: {
+              Namespace: metric[:namespace],
+              MetricName: metric[:metric_name]
+            },
+            Period: alarm.period,
+            Stat: metric[:stat]
+          }
+          metric_stat[:Metric][:Dimensions] = metric[:dimensions].map {|k,v| {Name: k, Value: v}} unless metric[:dimensions].empty?
+          metric_stat[:Unit] = metric[:unit] unless metric[:unit].nil?
+
+          { Id: metric[:id], MetricStat: metric_stat, ReturnData: false }
+        end
+
+        queries << {
+          Id: METRIC_MATH_EXPRESSION_ID,
+          Expression: alarm.metric_expression,
+          Label: alarm.name,
+          ReturnData: true
+        }
+      end
+
+      METRIC_MATH_EXPRESSION_ID = 'expression'
+
       def add_event(event)
         @template.declare do          
           Events_Rule("#{event.group}#{event.type}#{event.hash}"[0..255]) do
