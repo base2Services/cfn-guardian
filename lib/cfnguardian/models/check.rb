@@ -189,7 +189,7 @@ module CfnGuardian
         @name = 'SFTPCheck'
         @package = 'sftp-check'
         @handler = 'handler.sftp_check'
-        @version = '03e934328939cd87e5fb41fb01d6a690a94dc94c'
+        @version = 'eb630799556950ef0833ac1ade648348cd506684'
         @runtime = 'python3.11'
       end
     end
