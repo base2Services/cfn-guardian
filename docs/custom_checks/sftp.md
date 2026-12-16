@@ -2,7 +2,7 @@
 
 The sftp check produces 5 different metrics that alarms can be created from.
 
-1. `Available` whether a connection could be made in timely manner, indicating problems with network, DNS lookup or server timeout.
+1. `Available` whether a connection could be made in timely manner, indicating problems with network, DNS lookup or server timeout. The `Available` alarm treats missing data as breaching, so it also alarms if the check itself stops reporting.
 2. `ConnectionTime` time taken to connect to the sftp server, reported in milliseconds.
 3. `FileExists` checks the existence of the specified file in the location specified. 
 4. `FileGetTime` time taken to download the file specified.
