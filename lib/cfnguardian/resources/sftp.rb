@@ -5,6 +5,10 @@ module CfnGuardian::Resource
       alarm = CfnGuardian::Models::SFTPAlarm.new(@resource)
       alarm.name = 'Available'
       alarm.metric_name = 'Available'
+      # The check publishes no datapoints when it cannot run (e.g. the Lambda fails
+      # to start), so treat missing data as unavailable rather than leaving the
+      # alarm in INSUFFICIENT_DATA, which sends no notification.
+      alarm.treat_missing_data = 'breaching'
       @alarms.push(alarm)
       
       alarm = CfnGuardian::Models::SFTPAlarm.new(@resource)
